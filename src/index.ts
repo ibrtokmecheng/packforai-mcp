@@ -12,13 +12,17 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { basename } from "node:path";
 import { formatTokenSummary, type TokenSummary } from "./token-summary.js";
 
 const API_BASE = process.env.PACKFORAI_BASE_URL ?? "https://packforai.com/api/v1";
 const API_KEY = process.env.PACKFORAI_API_KEY;
 
-const server = new McpServer({ name: "packforai", version: "0.1.2" });
+// The version clients see comes from package.json, so it cannot drift from the published package.
+const { version: PACKAGE_VERSION } = createRequire(import.meta.url)("../package.json") as { version: string };
+
+const server = new McpServer({ name: "packforai", version: PACKAGE_VERSION });
 
 server.registerTool(
   "convert_document",
