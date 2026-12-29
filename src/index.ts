@@ -35,7 +35,7 @@ server.registerTool(
     inputSchema: {
       path: z.string().optional().describe("Absolute path to a local document file to convert."),
       url: z.string().optional().describe("Public https URL of a document to fetch and convert."),
-      ocr: z.boolean().optional().describe("Force OCR for scanned or image-only PDFs (Pro). Defaults to false."),
+      ocr: z.boolean().optional().describe("Force OCR for scanned or image-only PDFs (paid plans: Pro, Scale, Day Pass). Defaults to false."),
       full: z
         .boolean()
         .optional()
