@@ -135,6 +135,14 @@ test("app data rules per platform", () => {
   assert.match(windows("C:\\Users\\me\\AppData\\Roaming\\Claude\\x.json", "C:\\Users\\me"), /AppData/);
   assert.equal(windows("C:\\Users\\me\\AppData\\Roaming\\Claude\\x.json", "C:\\Users\\me\\AppData\\Roaming"), null);
   assert.equal(windows("C:\\Users\\me\\Documents\\x.pdf"), null);
+  // The temporary folder is open, its neighbours are not.
+  assert.equal(windows("C:\\Users\\me\\AppData\\Local\\Temp\\x.pdf"), null);
+  assert.equal(windows("C:\\Users\\me\\AppData\\Local\\Temp\\job\\x.pdf", "C:\\Users\\me"), null);
+  assert.equal(windows("c:\\users\\me\\appdata\\local\\temp\\x.pdf"), null);
+  assert.match(windows("C:\\Users\\me\\AppData\\Local\\Temp\\.cache\\x.json"), /hidden/);
+  for (const file of ["Local\\Temp2\\x.pdf", "Local\\Templates\\x.pdf", "Local\\x.pdf", "LocalLow\\Temp\\x.pdf", "Roaming\\Claude\\claude_desktop_config.json"]) {
+    assert.match(windows(`C:\\Users\\me\\AppData\\${file}`), /AppData/, file);
+  }
 });
 
 test("Windows network paths are refused from the text alone", async () => {

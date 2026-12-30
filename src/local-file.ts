@@ -46,10 +46,11 @@ export function protectedPlace(file: string, home: string, root: string | null, 
   const folder = platform === "darwin" ? "Library" : platform === "win32" ? "AppData" : null;
   if (!folder) return null;
   const appData = `${withoutDataVolume(home, platform)}/${folder}`;
-  const below = partsBelow(appData, withoutDataVolume(file, platform), platform);
-  if (!below?.length) return null;
-  // iCloud Drive and other cloud drives keep ordinary documents inside ~/Library.
-  if (platform === "darwin" && ["Mobile Documents", "CloudStorage"].includes(below[0])) return null;
+  const isBelow = (dir: string) => Boolean(partsBelow(dir, withoutDataVolume(file, platform), platform)?.length);
+  if (!isBelow(appData)) return null;
+  // Ordinary documents live here too: iCloud Drive and other cloud drives on macOS, the temporary folder on Windows.
+  const open = platform === "darwin" ? ["Mobile Documents", "CloudStorage"] : ["Local/Temp"];
+  if (open.some((dir) => isBelow(`${appData}/${dir}`))) return null;
   if (root !== null && partsBelow(appData, withoutDataVolume(root, platform), platform)) return null;
   return `inside the ${folder} folder, where apps keep their data`;
 }
