@@ -11,9 +11,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename } from "node:path";
+import { InputRejectedError } from "./document-rules.js";
+import { readLocalDocument } from "./local-file.js";
+import { downloadDocument } from "./remote-file.js";
 import { formatTokenSummary, type TokenSummary } from "./token-summary.js";
 
 const API_BASE = process.env.PACKFORAI_BASE_URL ?? "https://packforai.com/api/v1";
@@ -33,8 +34,17 @@ server.registerTool(
       "Provide either a local file `path` or a public `url`. Returns the compact Markdown plus a token comparison, ready to " +
       "read or paste into a prompt. Use `ocr: true` for scanned / image-only PDFs.",
     inputSchema: {
-      path: z.string().optional().describe("Absolute path to a local document file to convert."),
-      url: z.string().optional().describe("Public https URL of a document to fetch and convert."),
+      path: z
+        .string()
+        .optional()
+        .describe(
+          "Absolute path to a local PDF, DOCX, PPTX, XLSX, CSV or JSON file, which is uploaded to PackForAI. " +
+            "Hidden files and folders (names starting with a dot) are refused unless the user allowed their folder."
+        ),
+      url: z
+        .string()
+        .optional()
+        .describe("Public https URL of a document to fetch and convert. Local, private-network and non-https addresses are refused."),
       ocr: z.boolean().optional().describe("Force OCR for scanned or image-only PDFs (paid plans: Pro, Scale, Day Pass). Defaults to false."),
       full: z
         .boolean()
@@ -52,20 +62,18 @@ server.registerTool(
       return errorResult("Provide either `path` (a local file) or `url` (a public document URL).");
     }
 
-    // 1. Read the document bytes.
+    // 1. Check the input and read the document bytes. Anything refused here returns before the upload below.
     let bytes: Uint8Array;
     let filename: string;
     try {
       if (path) {
-        bytes = new Uint8Array(await readFile(path));
-        filename = basename(path);
+        ({ bytes, filename } = await readLocalDocument(path, { allowedDirs: process.env.PACKFORAI_ALLOWED_DIRS }));
       } else {
-        const res = await fetch(url as string);
-        if (!res.ok) return errorResult(`Could not fetch the URL: ${res.status} ${res.statusText}`);
-        bytes = new Uint8Array(await res.arrayBuffer());
+        bytes = await downloadDocument(url as string);
         filename = filenameFromUrl(url as string);
       }
     } catch (error) {
+      if (error instanceof InputRejectedError) return errorResult(error.message);
       return errorResult(`Failed to read the document: ${errMsg(error)}`);
     }
 

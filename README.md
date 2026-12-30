@@ -65,8 +65,8 @@ Once connected, just ask your assistant, for example:
 
 | Param | Type | Description |
 |-------|------|-------------|
-| `path` | string | Absolute path to a local document file. |
-| `url` | string | Public https URL of a document to fetch and convert. |
+| `path` | string | Absolute path to a local PDF, DOCX, PPTX, XLSX, CSV or JSON file. See [Security](#security) for what is refused. |
+| `url` | string | Public `https://` URL of a document to fetch and convert. See [Security](#security) for what is refused. |
 | `ocr` | boolean | Force OCR for scanned / image-only PDFs (paid plans: Pro, Scale, Day Pass). Default `false`. |
 | `full` | boolean | Return the full `document.md` (e.g. complete spreadsheet tables) instead of the compact version. Default `false`. |
 
@@ -76,6 +76,35 @@ Provide either `path` or `url`. Returns the Markdown plus a token comparison.
 
 - `PACKFORAI_API_KEY` (required) — your PackForAI API key.
 - `PACKFORAI_BASE_URL` (optional) — override the API base (defaults to `https://packforai.com/api/v1`).
+- `PACKFORAI_ALLOWED_DIRS` (optional) — limit `path` to these folders. See [Security](#security).
+
+## Security
+
+This server runs on your computer with your permissions. When your assistant calls `convert_document`, the file at `path`, or the document downloaded from `url`, is **uploaded to PackForAI** for conversion, and the resulting Markdown goes back to your assistant. Don't convert documents you are not willing to send to PackForAI.
+
+An assistant can be misled by instructions hidden in a page or document it reads. To limit what such instructions could reach through this tool, the server checks each input first and uploads nothing if a check fails.
+
+**Local files (`path`)**
+
+- Only `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv` and `.json` files, up to 50 MB (your plan's own limits still apply).
+- Only regular files. Symbolic links are followed first, and the checks apply to the real file.
+- Hidden files, and files inside hidden folders (names starting with a dot, such as `~/.aws`), are refused.
+- To limit the tool to certain folders, set `PACKFORAI_ALLOWED_DIRS` to a list of absolute folders, separated by `:` on macOS and Linux or `;` on Windows (`~` is not expanded). Files outside them are refused. Hidden files inside them are allowed, because you chose those folders.
+
+```json
+"env": {
+  "PACKFORAI_API_KEY": "your_key_here",
+  "PACKFORAI_ALLOWED_DIRS": "/Users/you/Documents:/Users/you/Downloads"
+}
+```
+
+**URLs (`url`)**
+
+- Only `https://`, without a user name or password in the URL.
+- Only public internet addresses. Local, private-network and other reserved addresses are refused, including names that resolve to them. The check applies to the address the connection actually uses.
+- At most 3 redirects, each checked in the same way, with a limit of 50 MB and 2 minutes.
+
+These checks reduce the risk; they do not remove it. A sensitive document with an allowed file type in an ordinary folder can still be converted, so review tool calls before you approve them, and set `PACKFORAI_ALLOWED_DIRS` if you want a tighter limit.
 
 ## Links
 
