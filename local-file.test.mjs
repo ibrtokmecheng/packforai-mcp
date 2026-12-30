@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { InputRejectedError, MAX_DOCUMENT_BYTES } from "./dist/document-rules.js";
-import { hasHiddenSegment, hasSupportedExtension, isInsideDirectory, readLocalDocument } from "./dist/local-file.js";
+import { hasSupportedExtension, isWindowsNetworkPath, partsBelow, protectedPlace, readLocalDocument } from "./dist/local-file.js";
 
 let root;
 const at = (...parts) => path.join(root, ...parts);
@@ -13,7 +13,7 @@ const SECRET = "top-secret-content";
 before(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), "packforai-mcp-")));
   for (const dir of ["docs", "docs-other", ".hidden/deep", "folder.pdf"]) await mkdir(at(dir), { recursive: true });
-  for (const file of ["docs/report.pdf", "docs/REPORT2.PDF", "docs-other/report.pdf", "docs/..notes.pdf"]) await writeFile(at(file), "document");
+  for (const file of ["docs/report.pdf", "docs/REPORT2.PDF", "docs-other/report.pdf"]) await writeFile(at(file), "document");
   for (const file of ["docs/notes.txt", "id_rsa", ".env.json", ".hidden/deep/creds.json"]) await writeFile(at(file), SECRET);
   await symlink(at("id_rsa"), at("docs/link-to-key.pdf"));
   await symlink(at(".hidden/deep/creds.json"), at("docs/link-to-hidden.json"));
@@ -66,8 +66,8 @@ test("refuses hidden files and anything inside hidden folders", async () => {
   await refused(at(".env.json"), /hidden/);
   await refused(at(".hidden/deep/creds.json"), /hidden.*PACKFORAI_ALLOWED_DIRS/);
   await refused(at("docs/../.hidden/deep/creds.json"), /hidden/);
-  assert.ok(hasHiddenSegment("C:\\Users\\me\\.aws\\x.json", "\\"));
-  assert.ok(!hasHiddenSegment("/Users/me/v1.2/report.final.pdf", "/"));
+  assert.match(protectedPlace("C:\\Users\\me\\.aws\\x.json", "C:\\Users\\me", null, "win32"), /hidden/);
+  assert.equal(protectedPlace("/Users/me/v1.2/report.final.pdf", "/Users/me", null, "darwin"), null);
 });
 
 test("judges a symbolic link by the file it points to", async () => {
@@ -78,7 +78,6 @@ test("judges a symbolic link by the file it points to", async () => {
 test("PACKFORAI_ALLOWED_DIRS limits reading to the listed folders", async () => {
   const allowedDirs = [at("docs"), at("does-not-exist")].join(path.delimiter);
   assert.equal((await readLocalDocument(at("docs/report.pdf"), { allowedDirs })).filename, "report.pdf");
-  assert.equal((await readLocalDocument(at("docs/..notes.pdf"), { allowedDirs })).filename, "..notes.pdf");
   await refused(at("docs-other/report.pdf"), /PACKFORAI_ALLOWED_DIRS/, { allowedDirs }); // shares the "docs" prefix
   await refused(at("docs/link-outside.pdf"), /PACKFORAI_ALLOWED_DIRS/, { allowedDirs });
   await refused(at("docs/../docs-other/report.pdf"), /PACKFORAI_ALLOWED_DIRS/, { allowedDirs });
@@ -87,20 +86,77 @@ test("PACKFORAI_ALLOWED_DIRS limits reading to the listed folders", async () => 
   assert.equal((await readLocalDocument(at("docs/report.pdf"), { allowedDirs: at("docs-link") })).filename, "report.pdf");
 });
 
-test("a listed folder may be hidden; a list without a usable folder allows nothing", async () => {
-  assert.equal((await readLocalDocument(at(".hidden/deep/creds.json"), { allowedDirs: at(".hidden") })).filename, "creds.json");
+test("a list without a usable folder allows nothing; a blank one counts as unset", async () => {
   for (const allowedDirs of [path.delimiter, "docs", "~/Documents", at("does-not-exist")]) {
     await refused(at("docs/report.pdf"), /PACKFORAI_ALLOWED_DIRS/, { allowedDirs });
   }
-  await refused(at(".env.json"), /hidden/, { allowedDirs: " " }); // blank counts as unset
+  await refused(at(".env.json"), /hidden/, { allowedDirs: " " });
+});
+
+test("a hidden folder is opened by listing it, not by listing a folder above it", async () => {
+  const hidden = at(".hidden/deep/creds.json");
+  for (const allowedDirs of [at(".hidden"), at(".hidden/deep"), [root, at(".hidden")].join(path.delimiter)]) {
+    assert.equal((await readLocalDocument(hidden, { allowedDirs })).filename, "creds.json");
+  }
+  await refused(hidden, /hidden.*limits reading to only the folders it lists/, { allowedDirs: root });
+  await refused(at(".env.json"), /hidden/, { allowedDirs: root });
+});
+
+test("app data in the home folder is refused, cloud drives are not", async () => {
+  const home = at("home");
+  const settings = path.join(home, "Library/Application Support/Claude/config.json");
+  const cloud = path.join(home, "Library/CloudStorage/Drive/report.pdf");
+  for (const file of [settings, cloud]) {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, SECRET);
+  }
+  const options = { home, platform: "darwin" };
+  await refused(settings, /Library folder.*limits reading to only/, options);
+  await refused(settings, /Library folder/, { ...options, allowedDirs: home });
+  assert.equal((await readLocalDocument(settings, { ...options, allowedDirs: path.join(home, "Library") })).filename, "config.json");
+  assert.equal((await readLocalDocument(cloud, options)).filename, "report.pdf");
+});
+
+test("app data rules per platform", () => {
+  const mac = (file, root = null) => protectedPlace(file, "/Users/me", root, "darwin");
+  assert.match(mac("/Users/me/Library/Preferences/x.json"), /Library/);
+  assert.match(mac("/System/Volumes/Data/Users/me/Library/Preferences/x.json"), /Library/); // the same folder on macOS
+  assert.match(mac("/System/Volumes/Data/Users/me/Library/Preferences/x.json", "/"), /Library/);
+  assert.match(mac("/Users/me/Library/CloudStorage2/x.json"), /Library/);
+  assert.equal(mac("/Users/me/Library/Mobile Documents/com~apple~CloudDocs/x.pdf"), null);
+  assert.match(mac("/Users/me/Library/Mobile Documents/.Trash/x.pdf"), /hidden/);
+  assert.equal(mac("/Users/me/Library/Preferences/x.json", "/Users/me/Library/Preferences"), null);
+  assert.equal(mac("/Users/me/Documents/Library/x.pdf"), null);
+  assert.equal(mac("/Users/me/LibraryBooks/x.pdf"), null);
+  assert.equal(protectedPlace("/home/me/Library/x.pdf", "/home/me", null, "linux"), null);
+
+  const windows = (file, root = null) => protectedPlace(file, "C:\\Users\\me", root, "win32");
+  assert.match(windows("C:\\Users\\me\\AppData\\Roaming\\Claude\\x.json"), /AppData/);
+  assert.match(windows("C:\\Users\\me\\AppData\\Roaming\\Claude\\x.json", "C:\\Users\\me"), /AppData/);
+  assert.equal(windows("C:\\Users\\me\\AppData\\Roaming\\Claude\\x.json", "C:\\Users\\me\\AppData\\Roaming"), null);
+  assert.equal(windows("C:\\Users\\me\\Documents\\x.pdf"), null);
+});
+
+test("Windows network paths are refused from the text alone", async () => {
+  const share = "\\\\server\\share\\report.pdf";
+  for (const input of [share, "//server/share/report.pdf", "\\/server/share/report.pdf", "\\\\?\\UNC\\server\\share\\report.pdf"]) {
+    assert.ok(isWindowsNetworkPath(input, "win32"), input);
+    assert.ok(!isWindowsNetworkPath(input, "darwin"), input);
+  }
+  for (const input of ["Z:\\report.pdf", "C:/docs/report.pdf", "\\docs\\report.pdf", "report.pdf"]) assert.ok(!isWindowsNetworkPath(input, "win32"), input);
+  // The file exists here, so only a refusal made before the file system is asked gives this message.
+  await refused(`/${at("docs/report.pdf")}`, /mapped drive letter/, { platform: "win32" });
+  assert.equal((await readLocalDocument(`/${at("docs/report.pdf")}`, { platform: "linux" })).filename, "report.pdf");
 });
 
 test("folder comparison uses whole path parts, on Windows too", () => {
-  assert.ok(isInsideDirectory("/a/b/c.pdf", "/a/b", path.posix));
-  assert.ok(!isInsideDirectory("/a/bc/c.pdf", "/a/b", path.posix));
-  assert.ok(!isInsideDirectory("/a/b", "/a/b", path.posix));
-  assert.ok(isInsideDirectory("/a/c.pdf", "/", path.posix));
-  assert.ok(isInsideDirectory("C:\\a\\b\\c.pdf", "C:\\a\\b", path.win32));
-  assert.ok(!isInsideDirectory("C:\\a\\bc\\c.pdf", "C:\\a\\b", path.win32));
-  assert.ok(!isInsideDirectory("D:\\a\\b\\c.pdf", "C:\\a\\b", path.win32));
+  assert.deepEqual(partsBelow("/a/b", "/a/b/c/d.pdf", "linux"), ["c", "d.pdf"]);
+  assert.deepEqual(partsBelow("/a/b", "/a/b", "linux"), []);
+  assert.deepEqual(partsBelow("/", "/a/c.pdf", "linux"), ["a", "c.pdf"]);
+  assert.equal(partsBelow("/a/b", "/a/bc/c.pdf", "linux"), null);
+  assert.equal(partsBelow("/a/b", "/a", "linux"), null);
+  assert.deepEqual(partsBelow("/a/b", "/a/b/..c.pdf", "linux"), ["..c.pdf"]);
+  assert.deepEqual(partsBelow("C:\\a\\b", "C:\\a\\b\\c.pdf", "win32"), ["c.pdf"]);
+  assert.equal(partsBelow("C:\\a\\b", "C:\\a\\bc\\c.pdf", "win32"), null);
+  assert.equal(partsBelow("C:\\a\\b", "D:\\a\\b\\c.pdf", "win32"), null);
 });

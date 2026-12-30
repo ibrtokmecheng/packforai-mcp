@@ -89,7 +89,10 @@ An assistant can be misled by instructions hidden in a page or document it reads
 - Only `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.csv` and `.json` files, up to 50 MB (your plan's own limits still apply).
 - Only regular files. Symbolic links are followed first, and the checks apply to the real file.
 - Hidden files, and files inside hidden folders (names starting with a dot, such as `~/.aws`), are refused.
-- To limit the tool to certain folders, set `PACKFORAI_ALLOWED_DIRS` to a list of absolute folders, separated by `:` on macOS and Linux or `;` on Windows (`~` is not expanded). Files outside them are refused. Hidden files inside them are allowed, because you chose those folders.
+- Files in the folders where apps keep their data are refused: `~/Library` on macOS (except iCloud Drive and other cloud drives, which macOS keeps there) and `AppData` in your Windows user folder.
+- On Windows, network paths such as `\\server\share\report.pdf` are refused. Use a mapped drive letter or a local copy.
+- To limit the tool to certain folders, set `PACKFORAI_ALLOWED_DIRS` to a list of absolute folders, separated by `:` on macOS and Linux or `;` on Windows (`~` is not expanded). Files outside them are refused.
+- Hidden and app data folders stay refused inside the folders you list. If you list your home folder, `~/.aws` is still refused. To allow such a folder, list that folder itself, and list your document folders too, because only listed folders can be read.
 
 ```json
 "env": {

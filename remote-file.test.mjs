@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import test from "node:test";
@@ -92,8 +93,25 @@ test("DNS failure refuses the URL", async () => {
 async function fakeInternet(t, handler) {
   const seen = [];
   const server = http.createServer((req, res) => { seen.push(`${req.headers.host.split(":")[0]}${req.url}`); handler(req, res); });
+  t.after(() => server.closeAllConnections());
+  return { seen, download: await downloaderFor(t, server) };
+}
+
+// The same, with a server that answers with the raw text and socket behaviour a test needs.
+async function rawInternet(t, answer) {
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.once("data", (data) => answer(socket, data.toString().split(" ")[1]));
+  });
+  t.after(() => sockets.forEach((socket) => socket.destroy()));
+  return downloaderFor(t, server);
+}
+
+async function downloaderFor(t, server) {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => { server.closeAllConnections(); server.close(); });
+  t.after(() => server.close());
   const request = (url, { agent, lookup, ...options }, onResponse) =>
     http.request(`http://${url.host}${url.pathname}`, {
       ...options,
@@ -106,7 +124,7 @@ async function fakeInternet(t, handler) {
         })
     }, onResponse);
   const resolve = (host, options, callback) => resolvesTo(host === "rebind.example.com" ? "192.168.1.1" : "93.184.216.34")(host, options, callback);
-  return { seen, download: (url, options) => downloadDocument(url, { request, resolve, ...options }) };
+  return (url, options) => downloadDocument(url, { request, resolve, ...options });
 }
 
 test("downloads a document, following redirects between public hosts", async (t) => {
@@ -178,4 +196,55 @@ test("one time limit covers DNS, headers and body; HTTP errors are refused", asy
   await assert.rejects(download("https://docs.example.com/slow-headers", { timeoutMs: 100 }), rejection(/took longer/));
   await assert.rejects(download("https://docs.example.com/slow-body", { timeoutMs: 100 }), rejection(/took longer/));
   await assert.rejects(download("https://docs.example.com/a.pdf", { timeoutMs: 100, resolve: () => {} }), rejection(/took longer/));
+});
+
+test("a body without a declared length counts only if the server finished it", async (t) => {
+  const download = await rawInternet(t, (socket, url) => {
+    socket.write(url.startsWith("/http10") ? "HTTP/1.0 200 OK\r\n\r\nHALF" : "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nHALF");
+    if (url.endsWith("-whole")) socket.end("+HALF");
+    if (url.endsWith("-reset")) setTimeout(() => socket.resetAndDestroy(), 50);
+    if (url.endsWith("-drip")) {
+      const timer = setInterval(() => socket.write("a"), 10);
+      socket.on("close", () => clearInterval(timer));
+    }
+  });
+  for (const kind of ["/http10", "/close"]) {
+    const url = `https://docs.example.com${kind}`;
+    assert.equal(Buffer.from(await download(`${url}-whole`)).toString(), "HALF+HALF");
+    await assert.rejects(download(`${url}-stall`, { timeoutMs: 150 }), rejection(/took longer/), kind);
+    await assert.rejects(download(`${url}-drip`, { timeoutMs: 150 }), rejection(/took longer/), kind);
+    await assert.rejects(download(`${url}-reset`), rejection(/ECONNRESET/), kind);
+  }
+});
+
+test("a body cut short of its declared length is refused", async (t) => {
+  const download = await rawInternet(t, (socket, url) =>
+    socket.end(url === "/chunked"
+      ? "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nHALF\r\n"
+      : "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nHALF"));
+  for (const url of ["/chunked", "/length"]) {
+    await assert.rejects(download(`https://docs.example.com${url}`), rejection(/Could not download/), url);
+  }
+});
+
+test("a protocol switch is refused at once", async (t) => {
+  const download = await rawInternet(t, (socket) =>
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: foo\r\nConnection: Upgrade\r\n\r\n"));
+  await assert.rejects(download("https://docs.example.com/a.pdf", { timeoutMs: 5000 }), rejection(/HTTP 101/));
+});
+
+test("the time limit always ends the download, even if nothing usable ever arrives", async (t) => {
+  const download = await rawInternet(t, (socket) => {
+    const timer = setInterval(() => socket.write("HTTP/1.1 102 Processing\r\n\r\n"), 10);
+    socket.on("close", () => clearInterval(timer));
+  });
+  await assert.rejects(download("https://docs.example.com/a.pdf", { timeoutMs: 150 }), rejection(/took longer/));
+  // A request that never reports anything, not even that it was closed.
+  const request = () => Object.assign(new EventEmitter(), { end() {} });
+  await assert.rejects(downloadDocument("https://docs.example.com/a.pdf", { timeoutMs: 50, request }), rejection(/took longer/));
+});
+
+test("an encoding this server cannot open is refused with a reason", async (t) => {
+  const { download } = await fakeInternet(t, (_req, res) => res.writeHead(200, { "content-encoding": "deflate" }).end("x"));
+  await assert.rejects(download("https://docs.example.com/a.pdf"), rejection(/unsupported content encoding/));
 });

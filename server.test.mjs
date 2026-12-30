@@ -1,6 +1,6 @@
 // Runs the built server over stdio against a local stand-in for the PackForAI API.
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -30,11 +30,14 @@ test("refused inputs never reach the API; an accepted file keeps the result form
   });
   await writeFile(path.join(dir, "report.pdf"), "document");
   await writeFile(path.join(dir, ".secret.json"), "top-secret-content");
+  const appData = path.join(dir, process.platform === "win32" ? "AppData" : "Library", "Application Support", "Some App");
+  await mkdir(appData, { recursive: true });
+  await writeFile(path.join(appData, "x.json"), "top-secret-content");
 
   await client.connect(new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL("./dist/index.js", import.meta.url))],
-    env: { PACKFORAI_API_KEY: "fake-key-for-tests", PACKFORAI_BASE_URL: `http://127.0.0.1:${api.address().port}` },
+    env: { PACKFORAI_API_KEY: "fake-key-for-tests", PACKFORAI_BASE_URL: `http://127.0.0.1:${api.address().port}`, HOME: dir, USERPROFILE: dir },
     stderr: "ignore"
   }));
   const convert = (args) => client.callTool({ name: "convert_document", arguments: args });
@@ -43,6 +46,7 @@ test("refused inputs never reach the API; an accepted file keeps the result form
     { path: "/etc/hosts" },
     { path: dir },
     { path: path.join(dir, ".secret.json") },
+    ...(process.platform === "linux" ? [] : [{ path: path.join(appData, "x.json") }]), // Linux has no such folder
     { path: path.join(dir, ".secret.json"), url: "https://example.com/a.pdf" }, // a refused path does not fall back to the URL
     { url: `http://127.0.0.1:${api.address().port}/x.pdf` },
     { url: `https://127.0.0.1:${api.address().port}/x.pdf` },

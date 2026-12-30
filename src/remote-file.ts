@@ -3,7 +3,7 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import { Agent, request as httpsRequest, type RequestOptions } from "node:https";
 import type { LookupFunction } from "node:net";
 import { pipeline, type Readable } from "node:stream";
-import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
+import { createBrotliDecompress, createGunzip } from "node:zlib";
 import { InputRejectedError, MAX_DOCUMENT_BYTES, tooLargeMessage } from "./document-rules.js";
 import { isLocalHostname, isPublicAddress } from "./public-address.js";
 
@@ -66,38 +66,47 @@ export function publicOnlyLookup(resolve: Resolver = dnsLookup as Resolver): Loo
 
 /** Downloads a document from a public https URL. Every redirect target passes the same checks as the first URL. */
 export async function downloadDocument(input: string, options: DownloadOptions = {}): Promise<Uint8Array> {
-  const { maxBytes = MAX_DOCUMENT_BYTES, timeoutMs = DOWNLOAD_TIMEOUT_MS } = options;
+  const { timeoutMs = DOWNLOAD_TIMEOUT_MS } = options;
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  let timer: NodeJS.Timeout | undefined;
+  // The time limit settles the result itself, before it closes the connection. Closing alone is not enough: a body
+  // without a declared length then looks finished, and some responses (such as an upgrade) end without any event.
+  const timeLimit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new InputRejectedError(`The download took longer than ${Math.ceil(timeoutMs / 1000)} seconds. ${PASS_A_FILE}`));
+      abort.abort();
+    }, timeoutMs);
+  });
   try {
-    let url = parsePublicUrl(input);
-    for (let redirects = 0; ; redirects++) {
-      const response = await get(url, abort.signal, options);
-      const status = response.statusCode ?? 0;
-
-      if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
-        response.destroy();
-        if (redirects === MAX_REDIRECTS) {
-          throw new InputRejectedError(`The URL redirects more than ${MAX_REDIRECTS} times. Pass the final document URL.`);
-        }
-        url = parsePublicUrl(response.headers.location, url);
-        continue;
-      }
-      if (status < 200 || status > 299) {
-        response.destroy();
-        throw new InputRejectedError(`Could not fetch the URL: it returned HTTP ${status}.`);
-      }
-      return await readBody(response, maxBytes);
-    }
+    return await Promise.race([fetchFollowingRedirects(input, abort.signal, options), timeLimit]);
   } catch (error) {
-    if (abort.signal.aborted) {
-      throw new InputRejectedError(`The download took longer than ${Math.ceil(timeoutMs / 1000)} seconds. ${PASS_A_FILE}`);
-    }
     if (error instanceof InputRejectedError) throw error;
     const reason = (error as NodeJS.ErrnoException).code ?? "network error";
     throw new InputRejectedError(`Could not download the URL (${reason}). Check the address. ${PASS_A_FILE}`);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function fetchFollowingRedirects(input: string, signal: AbortSignal, options: DownloadOptions) {
+  let url = parsePublicUrl(input);
+  for (let redirects = 0; ; redirects++) {
+    const response = await get(url, signal, options);
+    const status = response.statusCode ?? 0;
+
+    if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
+      response.destroy();
+      if (redirects === MAX_REDIRECTS) {
+        throw new InputRejectedError(`The URL redirects more than ${MAX_REDIRECTS} times. Pass the final document URL.`);
+      }
+      url = parsePublicUrl(response.headers.location, url);
+      continue;
+    }
+    if (status < 200 || status > 299) {
+      response.destroy();
+      throw unexpectedStatus(status);
+    }
+    return await readBody(response, options.maxBytes ?? MAX_DOCUMENT_BYTES);
   }
 }
 
@@ -114,10 +123,16 @@ function get(url: URL, signal: AbortSignal, { resolve, request = httpsRequest }:
       },
       (response) => {
         response.on("error", () => {}); // a response that is dropped must not crash the process
+        // If the connection breaks during a body without a declared length, Node reports it only here.
+        outgoing.on("error", (error) => response.destroy(error));
         onResponse(response);
       }
     );
     outgoing.on("error", reject);
+    outgoing.on("upgrade", (response, socket) => {
+      socket.destroy();
+      reject(unexpectedStatus(response.statusCode ?? 101));
+    });
     outgoing.end();
   });
 }
@@ -138,7 +153,7 @@ async function readBody(response: IncomingMessage, maxBytes: number) {
   return new Uint8Array(Buffer.concat(chunks));
 }
 
-// Some servers compress even when asked not to.
+// The request asks for an uncompressed body, but some servers compress anyway.
 function decoded(response: IncomingMessage): Readable {
   const encoding = (response.headers["content-encoding"] ?? "identity").trim().toLowerCase();
   if (encoding === "identity" || encoding === "") return response;
@@ -147,14 +162,16 @@ function decoded(response: IncomingMessage): Readable {
       ? createGunzip()
       : encoding === "br"
         ? createBrotliDecompress()
-        : encoding === "deflate"
-          ? createInflate()
-          : null;
+        : null;
   if (!decoder) {
     response.destroy();
     throw new InputRejectedError(`The URL uses an unsupported content encoding. ${PASS_A_FILE}`);
   }
   return pipeline(response, decoder, () => {}); // errors reach the reader through the decoder
+}
+
+function unexpectedStatus(status: number) {
+  return new InputRejectedError(`Could not fetch the URL: it returned HTTP ${status}.`);
 }
 
 function notPublic() {

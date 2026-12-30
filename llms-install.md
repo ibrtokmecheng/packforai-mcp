@@ -20,6 +20,8 @@ These steps are for AI agents (such as Cline) that set up MCP servers for a user
 }
 ```
 
+   Optional: to limit which local folders the server may read, also add `PACKFORAI_ALLOWED_DIRS` to `env`: absolute
+   folders separated by `:` (macOS, Linux) or `;` (Windows). Ask the user which folders to list.
 4. Check the server: it offers one tool, `convert_document`. Call it with a public document URL, for example
    `{"url": "https://www.irs.gov/pub/irs-pdf/fw9.pdf"}`. It returns compact Markdown and token counts.
    A 401 error means the key is wrong or revoked; a 429 error means the plan's daily limit is reached.

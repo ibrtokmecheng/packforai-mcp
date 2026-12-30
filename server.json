@@ -22,6 +22,13 @@
           "format": "string",
           "isSecret": true,
           "name": "PACKFORAI_API_KEY"
+        },
+        {
+          "description": "Optional. Only read local files inside these absolute folders, separated by : (macOS, Linux) or ; (Windows)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "PACKFORAI_ALLOWED_DIRS"
         }
       ]
     }
