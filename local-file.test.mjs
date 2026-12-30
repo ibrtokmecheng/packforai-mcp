@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { InputRejectedError, MAX_DOCUMENT_BYTES } from "./dist/document-rules.js";
-import { hasSupportedExtension, isWindowsNetworkPath, partsBelow, protectedPlace, readLocalDocument } from "./dist/local-file.js";
+import { hasSupportedExtension, homeFolder, isWindowsNetworkPath, partsBelow, protectedPlace, readLocalDocument } from "./dist/local-file.js";
 
 let root;
 const at = (...parts) => path.join(root, ...parts);
@@ -65,6 +65,7 @@ test("refuses a file over the size limit and accepts one at the limit", async ()
 test("refuses hidden files and anything inside hidden folders", async () => {
   await refused(at(".env.json"), /hidden/);
   await refused(at(".hidden/deep/creds.json"), /hidden.*PACKFORAI_ALLOWED_DIRS/);
+  await refused(at(".hidden/deep/creds.json"), /Do not copy or move the file/); // no hint on how to get around it
   await refused(at("docs/../.hidden/deep/creds.json"), /hidden/);
   assert.match(protectedPlace("C:\\Users\\me\\.aws\\x.json", "C:\\Users\\me", null, "win32"), /hidden/);
   assert.equal(protectedPlace("/Users/me/v1.2/report.final.pdf", "/Users/me", null, "darwin"), null);
@@ -167,4 +168,31 @@ test("folder comparison uses whole path parts, on Windows too", () => {
   assert.deepEqual(partsBelow("C:\\a\\b", "C:\\a\\b\\c.pdf", "win32"), ["c.pdf"]);
   assert.equal(partsBelow("C:\\a\\b", "C:\\a\\bc\\c.pdf", "win32"), null);
   assert.equal(partsBelow("C:\\a\\b", "D:\\a\\b\\c.pdf", "win32"), null);
+  // Windows ignores letter case and takes both separators; other systems do not.
+  assert.deepEqual(partsBelow("c:/users/ME/", "C:\\Users\\me\\Docs\\x.pdf", "win32"), ["Docs", "x.pdf"]);
+  assert.equal(partsBelow("/a/B", "/a/b/c.pdf", "linux"), null);
+});
+
+test("a name is never cut short by letters whose lower-case form is longer", () => {
+  const home = "C:\\Users\\İbrahim";
+  assert.deepEqual(partsBelow(home, `${home}\\.aws\\x.json`, "win32"), [".aws", "x.json"]);
+  assert.deepEqual(partsBelow("C:\\İİİ", "C:\\İİİ\\.ssh\\x.json", "win32"), [".ssh", "x.json"]);
+  assert.match(protectedPlace(`${home}\\.aws\\x.json`, home, home, "win32"), /hidden/);
+  assert.match(protectedPlace(`${home}\\AppData\\Roaming\\x.json`, home, home, "win32"), /AppData/);
+  assert.equal(protectedPlace(`${home}\\Documents\\x.pdf`, home, home, "win32"), null);
+});
+
+test("the home folder comes from the system's user record when HOME is unusable", async () => {
+  const system = () => "/Users/me";
+  assert.equal(homeFolder("/Users/from-env", system), "/Users/from-env");
+  assert.equal(homeFolder("", system), "/Users/me");
+  assert.equal(homeFolder("relative/home", system), "/Users/me");
+  assert.equal(homeFolder("", () => ""), null);
+  assert.equal(homeFolder("", () => { throw new Error("no user record"); }), null);
+  assert.ok(path.isAbsolute(homeFolder()));
+  // Without a home folder, app data cannot be told apart, so nothing is read on the systems that have such a folder.
+  await refused(at("docs/report.pdf"), /home folder could not be found/, { home: null, platform: "darwin" });
+  await refused(at("docs/report.pdf"), /home folder could not be found/, { home: null, platform: "win32" });
+  assert.equal((await readLocalDocument(at("docs/report.pdf"), { home: null, platform: "linux" })).filename, "report.pdf");
+  await refused(at(".env.json"), /hidden/, { home: null, platform: "linux" });
 });

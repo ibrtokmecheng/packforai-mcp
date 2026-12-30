@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import {
   InputRejectedError,
@@ -24,13 +24,39 @@ export function isWindowsNetworkPath(input: string, platform: Platform = process
   return platform === "win32" && /^[\\/]{2}/.test(input);
 }
 
-/** The path parts of `file` below `dir` (none if they are the same), or null when `file` is not in `dir`. */
+/**
+ * The path parts of `file` below `dir` (none if they are the same), or null when `file` is not in `dir`. Compares whole
+ * parts and returns the parts of `file` as they are written, so a name is never cut short: letters whose lower-case
+ * form is longer (such as the Turkish `İ`) must not shift where a part like `.aws` begins.
+ */
 export function partsBelow(dir: string, file: string, platform: Platform = process.platform): string[] | null {
-  const flavor = platform === "win32" ? path.win32 : path.posix;
-  const relative = flavor.relative(dir, file);
-  if (relative === "") return [];
-  const parts = relative.split(flavor.sep);
-  return parts[0] === ".." || flavor.isAbsolute(relative) ? null : parts;
+  const windows = platform === "win32";
+  const flavor = windows ? path.win32 : path.posix;
+  const split = (value: string) => flavor.normalize(value).split(flavor.sep).filter(Boolean);
+  const same = (a: string, b: string) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const dirParts = split(dir);
+  const fileParts = split(file);
+  if (fileParts.length < dirParts.length || !dirParts.every((part, index) => same(part, fileParts[index]))) return null;
+  return fileParts.slice(dirParts.length);
+}
+
+/** The folder in the home folder where apps keep their data, on the systems that have one. */
+function appDataFolder(platform: Platform) {
+  return platform === "darwin" ? "Library" : platform === "win32" ? "AppData" : null;
+}
+
+/**
+ * The user's home folder, or null if it cannot be found. `homedir()` trusts the HOME variable, which can be empty or
+ * not a full path; the system's own user record is asked then.
+ */
+export function homeFolder(fromEnv: string = homedir(), fromSystem: () => string = () => userInfo().homedir) {
+  if (path.isAbsolute(fromEnv)) return fromEnv;
+  try {
+    const home = fromSystem();
+    return path.isAbsolute(home) ? home : null;
+  } catch {
+    return null; // some accounts have no user record, for example in a container
+  }
 }
 
 /**
@@ -43,12 +69,13 @@ export function protectedPlace(file: string, home: string, root: string | null, 
   if (parts.some((part) => part.startsWith("."))) return "hidden or inside a hidden folder (a name starting with a dot)";
 
   // Apps keep settings, sessions and keys here, for example the keys in Claude Desktop's own configuration.
-  const folder = platform === "darwin" ? "Library" : platform === "win32" ? "AppData" : null;
+  const folder = appDataFolder(platform);
   if (!folder) return null;
   const appData = `${withoutDataVolume(home, platform)}/${folder}`;
   const isBelow = (dir: string) => Boolean(partsBelow(dir, withoutDataVolume(file, platform), platform)?.length);
   if (!isBelow(appData)) return null;
-  // Ordinary documents live here too: iCloud Drive and other cloud drives on macOS, the temporary folder on Windows.
+  // Ordinary documents live here too: iCloud Drive (with the iCloud folders of apps) and other cloud drives on macOS,
+  // the temporary folder on Windows.
   const open = platform === "darwin" ? ["Mobile Documents", "CloudStorage"] : ["Local/Temp"];
   if (open.some((dir) => isBelow(`${appData}/${dir}`))) return null;
   if (root !== null && partsBelow(appData, withoutDataVolume(root, platform), platform)) return null;
@@ -69,13 +96,14 @@ export async function readLocalDocument(
   {
     allowedDirs,
     maxBytes = MAX_DOCUMENT_BYTES,
-    home = homedir(),
+    home = homeFolder(),
     platform = process.platform
-  }: { allowedDirs?: string; maxBytes?: number; home?: string; platform?: Platform } = {}
+  }: { allowedDirs?: string; maxBytes?: number; home?: string | null; platform?: Platform } = {}
 ): Promise<{ bytes: Uint8Array; filename: string }> {
   if (isWindowsNetworkPath(input, platform)) {
     throw new InputRejectedError(
-      "Network paths are not read. Use a mapped drive letter (such as `Z:\\report.pdf`), or copy the file to this computer first."
+      "Network paths are not read. Ask the user to open the document from a mapped drive letter (such as " +
+        "`Z:\\report.pdf`) or from a copy on this computer."
     );
   }
 
@@ -94,14 +122,21 @@ export async function readLocalDocument(
         "document inside one of those folders, or to change the setting (absolute folders; `~` is not expanded)."
     );
   }
-  const realHome = await realpath(home).catch(() => home);
+  if (home === null && appDataFolder(platform)) {
+    // Without the home folder, app data cannot be told apart from documents, so nothing is read.
+    throw new InputRejectedError(
+      "This computer's home folder could not be found (the HOME variable is empty or not a full path), so the file " +
+        "could not be checked and was not read. Ask the user to start the server with HOME set to their home folder."
+    );
+  }
+  const realHome = home === null ? "" : await realpath(home).catch(() => home);
   const problems = roots.map((root) => protectedPlace(file, realHome, root, platform));
   if (problems.every((problem) => problem !== null)) {
     throw new InputRejectedError(
-      `This file is ${problems[0]}, so it was not read. Such places often hold keys and settings. If the user wants it ` +
-        "converted, they can copy it to an ordinary folder, or list the hidden or app data folder itself in " +
-        "PACKFORAI_ALLOWED_DIRS. That setting limits reading to only the folders it lists, so they should list their " +
-        "document folders there too."
+      `This file is ${problems[0]}, so it was not read. Such places often hold keys and settings. Do not copy or ` +
+        "move the file to get around this check; tell the user it was refused and why. Only the user can allow it, by " +
+        "listing the hidden or app data folder itself in PACKFORAI_ALLOWED_DIRS. That setting limits reading to only " +
+        "the folders it lists, so they should list their document folders there too."
     );
   }
 
