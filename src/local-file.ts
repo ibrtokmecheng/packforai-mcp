@@ -66,7 +66,7 @@ export function homeFolder(fromEnv: string = homedir(), fromSystem: () => string
  */
 export function protectedPlace(file: string, home: string, root: string | null, platform: Platform = process.platform) {
   const parts = root === null ? file.split(platform === "win32" ? "\\" : "/") : (partsBelow(root, file, platform) ?? []);
-  if (parts.some((part) => part.startsWith("."))) return "hidden or inside a hidden folder (a name starting with a dot)";
+  if (parts.some(startsWithDot)) return "hidden or inside a hidden folder (a name starting with a dot)";
 
   // Apps keep settings, sessions and keys here, for example the keys in Claude Desktop's own configuration.
   const folder = appDataFolder(platform);
@@ -80,6 +80,13 @@ export function protectedPlace(file: string, home: string, root: string | null, 
   if (open.some((dir) => isBelow(`${appData}/${dir}`))) return null;
   if (root !== null && partsBelow(appData, withoutDataVolume(root, platform), platform)) return null;
   return `inside the ${folder} folder, where apps keep their data`;
+}
+
+// A name can open a hidden file without starting with a dot: HFS+ on macOS skips some characters that are not shown, and
+// on exFAT disks macOS skips U+FEFF and takes U+F029 for a dot. The real path does not always have the name as the disk
+// stores it (on exFAT it can be the name as it was typed), so the name is judged without those characters.
+function startsWithDot(name: string) {
+  return /^[.\uF029]/.test(name.replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
 }
 
 // macOS shows the same folders under a second name, which realpath() does not turn into the usual one.

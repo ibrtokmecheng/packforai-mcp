@@ -71,6 +71,29 @@ test("refuses hidden files and anything inside hidden folders", async () => {
   assert.equal(protectedPlace("/Users/me/v1.2/report.final.pdf", "/Users/me", null, "darwin"), null);
 });
 
+test("a name is hidden too when its dot comes after characters that are not shown, or is written as U+F029", async () => {
+  // Some file systems skip characters that are not shown and open the hidden file itself, and the real path can still
+  // have the name as it was typed: macOS on an exFAT disk does both for U+FEFF.
+  assert.match(protectedPlace("/Volumes/usb/\ufeff.env.json", "/Users/me", null, "darwin"), /hidden/);
+  assert.match(protectedPlace("/Volumes/usb/\ufeff.aws/keys.json", "/Users/me", "/Volumes/usb", "darwin"), /hidden/);
+  assert.match(protectedPlace("/Users/me/\u200c.env.json", "/Users/me", null, "darwin"), /hidden/);
+  assert.match(protectedPlace("/Users/me/\u202e\ufeff.aws/keys.json", "/Users/me", "/Users/me", "darwin"), /hidden/);
+  assert.match(protectedPlace("C:\\Users\\me\\\u200b.aws\\x.json", "C:\\Users\\me", null, "win32"), /hidden/);
+  assert.equal(protectedPlace("/Users/me/docs/a\u200cb.pdf", "/Users/me", null, "darwin"), null);
+  assert.equal(protectedPlace("/Volumes/usb/\ufeffreport.pdf", "/Users/me", null, "darwin"), null);
+  // On an exFAT disk macOS takes U+F029 for a dot.
+  assert.match(protectedPlace("/Volumes/usb/\uf029aws/keys.json", "/Users/me", null, "darwin"), /hidden/);
+  assert.match(protectedPlace("/Volumes/usb/\u200c\uf029env.json", "/Users/me", null, "darwin"), /hidden/);
+  assert.equal(protectedPlace("/Volumes/usb/report\uf029final.pdf", "/Users/me", null, "darwin"), null);
+
+  // The same through the real file system, where such a file keeps its name.
+  await writeFile(at("\u200c.looks-ordinary.json"), SECRET);
+  await refused(at("\u200c.looks-ordinary.json"), /hidden/);
+  await refused(at("\u200c.looks-ordinary.json"), /hidden/, { allowedDirs: root });
+  await writeFile(at("docs/in\u200cside.json"), "document");
+  assert.equal((await readLocalDocument(at("docs/in\u200cside.json"))).bytes.length, 8);
+});
+
 test("judges a symbolic link by the file it points to", async () => {
   await refused(at("docs/link-to-key.pdf"), /Unsupported file type/);
   await refused(at("docs/link-to-hidden.json"), /hidden/);
