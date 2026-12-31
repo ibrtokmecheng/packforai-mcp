@@ -1,7 +1,7 @@
 {
   "name": "packforai",
   "description": "Convert PDF, DOCX, PPTX, XLSX, CSV and JSON into clean, AI-ready Markdown inside Cursor, keeping headings and tables, with a token comparison for every file.",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "author": { "name": "PackForAI" },
   "homepage": "https://packforai.com",
   "repository": "https://github.com/ibrtokmecheng/packforai-mcp",
