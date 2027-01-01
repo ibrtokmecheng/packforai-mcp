@@ -101,6 +101,20 @@ An assistant can be misled by instructions hidden in a page or document it reads
 }
 ```
 
+**How names are checked**
+
+- Before a file is judged, each folder and file name on its real path is replaced by the name its own folder lists for it. The rules above apply to that path, and that path is the one that is opened. The home folder and the folders in `PACKFORAI_ALLOWED_DIRS` are treated the same way.
+- The file name in the result is the listed one. If you pass `REPORT.PDF` and the folder lists `report.pdf`, the result says `report.pdf`.
+- If a name opens something that its folder does not list under any name, the file is refused.
+- A name also counts as hidden when its dot comes after characters that are not shown (such as a byte order mark or a zero-width non-joiner), or when it starts with the character U+F029, which macOS takes for a dot on exFAT disks.
+- The app data folder is also recognised when its name, or the name of a folder above it, is written in another letter case, with characters that are not shown, or followed by a private-use character from U+F000 to U+F0FF.
+- On a macOS volume that tells upper and lower case apart, a folder in the home folder named `library`, or `Library` in any other letter case, therefore counts as app data. To read from it, list that folder in `PACKFORAI_ALLOWED_DIRS`, and list your document folders there too.
+- A folder in `PACKFORAI_ALLOWED_DIRS` whose path cannot be matched with what its folders list allows nothing.
+- On macOS and Windows, if the home folder cannot be checked (for example, a folder above it does not let you pass through, or the disk returns an error), local files are refused with the message that the home folder could not be found.
+- If a folder on the way cannot be listed (you may pass through it but not see its contents), the names in it are taken as they were given, and the rules apply to them as written.
+
+We tested these name checks on macOS 27 with APFS, HFS+, exFAT and FAT32 disk images. We did not test them on Linux, Windows or network disks.
+
 **URLs (`url`)**
 
 - Only `https://`, without a user name or password in the URL.

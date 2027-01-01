@@ -39,7 +39,8 @@ server.registerTool(
         .optional()
         .describe(
           "Absolute path to a local PDF, DOCX, PPTX, XLSX, CSV or JSON file, which is uploaded to PackForAI. " +
-            "Hidden files and folders (names starting with a dot) and app data folders are refused unless the user allowed them."
+            "Hidden files and folders (names starting with a dot) and app data folders are refused unless the user allowed them. " +
+            "Each name in the path is checked as its folder lists it, not as it is written here, and the file name in the result is the listed one."
         ),
       url: z
         .string()
