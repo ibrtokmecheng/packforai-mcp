@@ -115,6 +115,11 @@ export async function listedName(folder: string, name: string) {
   throw new NameNotListedError();
 }
 
+/** Whether `error` says that nothing is there: the path does not exist, or a part of it is not a folder. */
+function isMissing(error: unknown) {
+  return ["ENOENT", "ENOTDIR"].includes((error as { code?: string } | null)?.code ?? "");
+}
+
 /** `file`, a real path, with every part under the name its folder lists. */
 export async function underListedNames(file: string) {
   const root = path.parse(file).root;
@@ -177,9 +182,9 @@ export async function readLocalDocument(
         "document inside one of those folders, or to change the setting (absolute folders; `~` is not expanded)."
     );
   }
-  // The home folder under its listed names, like the file. One that does not exist holds no file; one that exists but
-  // cannot be put under those names counts as not found.
-  const realHome = home === null ? null : await listedRealPath(home).catch((error) => (error instanceof NameNotListedError ? null : home));
+  // The home folder under its listed names, like the file. One that does not exist holds no file, so it stays as given;
+  // one that cannot be looked at, or cannot be put under those names, counts as not found.
+  const realHome = home === null ? null : await listedRealPath(home).catch((error) => (isMissing(error) ? home : null));
   if (realHome === null && appDataFolder(platform)) {
     // Without the home folder, app data cannot be told apart from documents, so nothing is read.
     throw new InputRejectedError(
