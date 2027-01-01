@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import {
@@ -83,8 +83,8 @@ export function protectedPlace(file: string, home: string, root: string | null, 
 }
 
 // A name can open a hidden file without starting with a dot: HFS+ on macOS skips some characters that are not shown, and
-// on exFAT disks macOS skips U+FEFF and takes U+F029 for a dot. The real path does not always have the name as the disk
-// stores it (on exFAT it can be the name as it was typed), so the name is judged without those characters.
+// on exFAT disks macOS skips U+FEFF and takes U+F029 for a dot. Paths are judged under the names their folders list
+// (`underListedNames`), but a folder cannot always be listed, so a name is also judged without those characters.
 function startsWithDot(name: string) {
   return /^[.\uF029]/.test(name.replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
 }
@@ -94,9 +94,49 @@ function withoutDataVolume(file: string, platform: Platform) {
   return platform === "darwin" ? file.replace(/^\/System\/Volumes\/Data(?=\/)/, "") : file;
 }
 
+/** A name opens something that its folder does not list, under that name or any other, so no rule can be applied to it. */
+export class NameNotListedError extends Error {}
+
+// A system can open a folder or a file under more names than the one its folder lists: another letter case, another
+// way to write an accented letter, a name with characters the file system skips. A real path does not always have the
+// listed name: on exFAT and FAT disks macOS keeps the name as it was typed. The rules are about listed names, so a path
+// is put under those names before it is judged, and that is the path that is opened.
+
+/** The name under which `folder` lists the entry that `name` opens there. */
+export async function listedName(folder: string, name: string) {
+  const names = await readdir(folder);
+  if (names.includes(name)) return name;
+  // Listed under another name: found by what it is, not by what it is called.
+  const wanted = await lstat(path.join(folder, name), { bigint: true });
+  for (const other of wanted.ino ? names : []) {
+    const stats = await lstat(path.join(folder, other), { bigint: true }).catch(() => null);
+    if (stats && stats.ino === wanted.ino && stats.dev === wanted.dev) return other;
+  }
+  throw new NameNotListedError();
+}
+
+/** `file`, a real path, with every part under the name its folder lists. */
+export async function underListedNames(file: string) {
+  const root = path.parse(file).root;
+  let listed = root;
+  for (const part of file.slice(root.length).split(path.sep).filter(Boolean)) {
+    const name = await listedName(listed, part).catch((error) => {
+      // A folder that may be passed through but not listed: its names cannot be compared, so this one stays as given.
+      if (error?.code === "EACCES" || error?.code === "EPERM") return part;
+      throw error;
+    });
+    listed = path.join(listed, name);
+  }
+  return listed;
+}
+
+type RealPath = (file: string) => Promise<string>;
+
 /**
- * Reads a local document after checking it. Every check on the file runs on its real path, so a symbolic link is judged
- * by the file it points to. `allowedDirs` is the raw PACKFORAI_ALLOWED_DIRS value; unset or blank means no folder list.
+ * Reads a local document after checking it. Every check on the file runs on its real path under the names its folders
+ * list, so a symbolic link is judged by the file it points to and a name by what its folder calls it. `allowedDirs` is
+ * the raw PACKFORAI_ALLOWED_DIRS value; unset or blank means no folder list. `realPath` is the system's own, except in
+ * tests.
  */
 export async function readLocalDocument(
   input: string,
@@ -104,8 +144,9 @@ export async function readLocalDocument(
     allowedDirs,
     maxBytes = MAX_DOCUMENT_BYTES,
     home = homeFolder(),
-    platform = process.platform
-  }: { allowedDirs?: string; maxBytes?: number; home?: string | null; platform?: Platform } = {}
+    platform = process.platform,
+    realPath = realpath
+  }: { allowedDirs?: string; maxBytes?: number; home?: string | null; platform?: Platform; realPath?: RealPath } = {}
 ): Promise<{ bytes: Uint8Array; filename: string }> {
   if (isWindowsNetworkPath(input, platform)) {
     throw new InputRejectedError(
@@ -114,30 +155,39 @@ export async function readLocalDocument(
     );
   }
 
+  const listedRealPath = async (entry: string) => underListedNames(await realPath(entry));
   let file: string;
   try {
-    file = await realpath(path.resolve(input));
-  } catch {
+    file = await listedRealPath(path.resolve(input));
+  } catch (error) {
+    if (error instanceof NameNotListedError) {
+      throw new InputRejectedError(
+        "The file in `path` could not be found in its folder under the name that was given, so it could not be checked " +
+          "and was not read. Ask the user for the path with every name exactly as its folder lists it."
+      );
+    }
     throw new InputRejectedError("The file in `path` was not found or cannot be accessed. Pass the absolute path of an existing document.");
   }
 
   // Without a folder list there is one candidate: no root.
-  const roots = allowedDirs?.trim() ? await listedFoldersContaining(file, allowedDirs, platform) : [null];
+  const roots = allowedDirs?.trim() ? await listedFoldersContaining(file, allowedDirs, platform, listedRealPath) : [null];
   if (!roots.length) {
     throw new InputRejectedError(
       "This file is outside the folders listed in PACKFORAI_ALLOWED_DIRS, so it was not read. Ask the user to choose a " +
         "document inside one of those folders, or to change the setting (absolute folders; `~` is not expanded)."
     );
   }
-  if (home === null && appDataFolder(platform)) {
+  // The home folder under its listed names, like the file. One that does not exist holds no file; one that exists but
+  // cannot be put under those names counts as not found.
+  const realHome = home === null ? null : await listedRealPath(home).catch((error) => (error instanceof NameNotListedError ? null : home));
+  if (realHome === null && appDataFolder(platform)) {
     // Without the home folder, app data cannot be told apart from documents, so nothing is read.
     throw new InputRejectedError(
       "This computer's home folder could not be found (the HOME variable is empty or not a full path), so the file " +
         "could not be checked and was not read. Ask the user to start the server with HOME set to their home folder."
     );
   }
-  const realHome = home === null ? "" : await realpath(home).catch(() => home);
-  const problems = roots.map((root) => protectedPlace(file, realHome, root, platform));
+  const problems = roots.map((root) => protectedPlace(file, realHome ?? "", root, platform));
   if (problems.every((problem) => problem !== null)) {
     throw new InputRejectedError(
       `This file is ${problems[0]}, so it was not read. Such places often hold keys and settings. Do not copy or ` +
@@ -175,16 +225,16 @@ export async function readLocalDocument(
   }
 }
 
-async function listedFoldersContaining(file: string, allowedDirs: string, platform: Platform) {
+async function listedFoldersContaining(file: string, allowedDirs: string, platform: Platform, listedRealPath: RealPath) {
   const roots: string[] = [];
   for (const entry of allowedDirs.split(path.delimiter)) {
     const dir = entry.trim();
     if (!path.isAbsolute(dir)) continue;
     try {
-      const root = await realpath(dir);
+      const root = await listedRealPath(dir);
       if (partsBelow(root, file, platform)?.length) roots.push(root);
     } catch {
-      // A folder that does not exist allows nothing.
+      // A folder that does not exist, or that cannot be put under its listed names, allows nothing.
     }
   }
   return roots;
