@@ -113,7 +113,7 @@ An assistant can be misled by instructions hidden in a page or document it reads
 - On macOS and Windows, if the home folder cannot be checked (for example, a folder above it does not let you pass through, or the disk returns an error), local files are refused with the message that the home folder could not be found.
 - If a folder on the way cannot be listed (you may pass through it but not see its contents), the names in it are taken as they were given, and the rules apply to them as written.
 
-We tested these name checks on macOS 27 with APFS, HFS+, exFAT and FAT32 disk images. We did not test them on Linux, Windows or network disks.
+We tested these name checks on macOS 27 with APFS, HFS+, exFAT and FAT32 disk images; those trials are not part of the automated tests. The automated tests run on Linux, macOS and Windows with Node.js 18, 20, 22 and 24, on machines hosted by GitHub; not every test runs on every system. On Linux and Windows we did not test exFAT, FAT32 or any disk format other than the one on GitHub's machines. We did not test network disks on any system.
 
 **URLs (`url`)**
 
